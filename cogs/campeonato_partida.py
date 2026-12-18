@@ -1,4 +1,6 @@
 import time
+import re
+from datetime import datetime, timedelta
 
 import discord
 from discord.ext import commands, tasks
@@ -7,6 +9,8 @@ from cogs.backup import ler, salvar, agora_str
 from cogs import mod_utils as mu
 from cogs.friendly import (
     _parse_data_hora,
+    DIAS_SEMANA,
+    FUSO_BRASILIA,
     rank_info,
     ADMIN_ROLE_IDS,
     CATEGORIA_VOZ_AMISTOSOS_ID,
@@ -461,24 +465,43 @@ class CampeonatoPartida(commands.Cog):
                 await canal_voz.delete(reason="Mensagem da partida de campeonato deletada — canal de voz removido automaticamente.")
                 print(f"[PARTIDA-CAMPEONATO] 🗑️ Canal de voz {canal_voz.name} deletado junto com o anúncio.")
 
-    @app_commands.command(name="partida-campeonato", description="Anuncia uma partida de campeonato (formato igual ao /amistoso).")
+    @app_commands.command(name="partida-campeonato", description="Anuncia uma partida de campeonato.")
     @app_commands.checks.has_any_role(*ADMIN_ROLE_IDS)
     @app_commands.describe(
         adversario="Nome do time adversário",
-        data_hora="Data e horário (ex: 15/06 às 20h00)",
+        dia_semana="Dia da partida",
+        horario="Horário (ex: 20h00)",
         rank1="Cargo do rank principal",
         rank2="Segundo cargo de rank (opcional)",
         info_extra="Informações extras (opcional)",
     )
+    @app_commands.choices(dia_semana=[app_commands.Choice(name=d, value=d) for d in DIAS_SEMANA])
     async def partida_campeonato(
         self,
         interaction: discord.Interaction,
         adversario: str,
-        data_hora: str,
+        dia_semana: app_commands.Choice[str],
+        horario: str,
         rank1: discord.Role,
         rank2: discord.Role = None,
         info_extra: str = "",
     ):
+        hora = re.fullmatch(r"\s*(\d{1,2})(?:h|:)(\d{2})?\s*", horario, re.IGNORECASE)
+        if not hora or int(hora.group(1)) > 23 or int(hora.group(2) or 0) > 59:
+            await interaction.response.send_message("Informe um horário válido, como 20h00.", ephemeral=True)
+            return
+        agora = datetime.now(FUSO_BRASILIA)
+        dia = dia_semana.value
+        if dia == "Hoje":
+            dias = 0
+        elif dia == "Amanhã":
+            dias = 1
+        else:
+            dias = (DIAS_SEMANA.index(dia) - 2 - agora.weekday()) % 7
+        data = (agora + timedelta(days=dias)).replace(hour=int(hora.group(1)), minute=int(hora.group(2) or 0), second=0, microsecond=0)
+        if dias == 0 and data < agora and dia not in ("Hoje", "Amanhã"):
+            data += timedelta(days=7)
+        data_hora = data.strftime("%d/%m/%Y às %Hh%M")
         await criar_partida_campeonato(interaction, adversario, data_hora, rank1, info_extra, rank2)
 
     @partida_campeonato.error

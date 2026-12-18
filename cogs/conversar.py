@@ -1,5 +1,6 @@
 import discord
 from discord.ext import commands
+from discord import app_commands
 
 
 ID_AUTORIZADO = 1487452210605588592
@@ -13,6 +14,24 @@ def _eh_id_valido(token: str) -> bool:
 class Conversar(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+
+    @app_commands.command(name="falar", description="Envia uma mensagem pelo bot neste canal.")
+    @app_commands.guild_only()
+    @app_commands.describe(mensagem="Texto que o bot vai enviar")
+    async def falar(self, interaction: discord.Interaction, mensagem: str):
+        if interaction.user.id != ID_AUTORIZADO:
+            await interaction.response.send_message("Você não tem acesso a este comando.", ephemeral=True)
+            return
+        if not mensagem.strip() or len(mensagem) > 2000:
+            await interaction.response.send_message("Informe uma mensagem de até 2.000 caracteres.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.channel.send(mensagem, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"Não consegui enviar a mensagem ({exc.status}).", ephemeral=True)
+            return
+        await interaction.followup.send("Mensagem enviada.", ephemeral=True)
 
     @commands.command(name="conversar", hidden=True)
     async def conversar(self, ctx: commands.Context, *, argumento: str = None):
