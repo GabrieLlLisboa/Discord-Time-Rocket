@@ -3,7 +3,7 @@ from discord.ext import commands
 from discord import app_commands
 
 
-ID_AUTORIZADO = 1487452210605588592
+ID_AUTORIZADO = 1421693641184772147
 TAMANHO_MINIMO_ID = 15
 
 
