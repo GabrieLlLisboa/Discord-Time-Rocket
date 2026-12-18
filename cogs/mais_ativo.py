@@ -11,6 +11,7 @@ BR_TZ = timezone(timedelta(hours=-3))
 
 DATA_PATH = "data/atividade_diaria.json"
 CONTROLE_PATH = "data/atividade_diaria_controle.json"
+VOZ_PATH = "data/atividade_diaria_voz.json"
 
 DIAS_PARA_MANTER = 60
 
@@ -43,6 +44,7 @@ class MaisAtivo(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.dados = _ler_dados()
+        self.voz_dados = ler_json(VOZ_PATH, dict)
         self.verificar_virada_dia.start()
 
     def cog_unload(self):
@@ -67,8 +69,29 @@ class MaisAtivo(commands.Cog):
             _salvar_dados(self.dados)
 
 
+    def registrar_voz(self, user_id, inicio, fim):
+        inicio = inicio.astimezone(BR_TZ)
+        fim = fim.astimezone(BR_TZ)
+        while inicio < fim:
+            meia_noite = (inicio + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            limite = min(fim, meia_noite)
+            dia = self.voz_dados.setdefault(inicio.strftime("%Y-%m-%d"), {})
+            chave = str(user_id)
+            dia[chave] = dia.get(chave, 0) + (limite - inicio).total_seconds()
+            inicio = limite
+        for antigo in sorted(self.voz_dados)[:-DIAS_PARA_MANTER]:
+            del self.voz_dados[antigo]
+        salvar_json(VOZ_PATH, self.voz_dados)
+
     async def _anunciar_mais_ativo(self, guild: discord.Guild, dia: str, apagar_apos: bool = False):
-        registro_dia = self.dados.get(dia, {})
+        from cogs.atividade import PONTOS_POR_MENSAGEM, SEGUNDOS_POR_PONTO_CALL
+        mensagens = self.dados.get(dia, {})
+        voz = self.voz_dados.get(dia, {})
+        registro_dia = {
+            uid: mensagens.get(uid, 0) * PONTOS_POR_MENSAGEM + int(voz.get(uid, 0) // SEGUNDOS_POR_PONTO_CALL)
+            for uid in mensagens.keys() | voz.keys()
+        }
+        registro_dia = {uid: pontos for uid, pontos in registro_dia.items() if pontos > 0}
         if not registro_dia:
             print(f"[MAIS_ATIVO] ℹ️ Ninguém mandou mensagem em {dia}, nada pra anunciar.")
             return
@@ -97,14 +120,14 @@ class MaisAtivo(commands.Cog):
             membro = guild.get_member(int(uid_str))
             nome = membro.display_name if membro else f"<@{uid_str}>"
             medalha = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, "▫️")
-            linhas.append(f"{medalha} **{nome}** — `{qtd}` mensagens")
+            linhas.append(f"{medalha} **{nome}** — `{qtd}` pontos")
 
         embed = discord.Embed(
-            title="💬 Usuário Mais Ativo do Dia",
+            title="🏆 Pontuação do Dia",
             description=(
-                f"No dia **{data_formatada}**, quem mais mandou mensagens foi "
+                f"No dia **{data_formatada}**, quem fez mais pontos foi "
                 f"{top_membro.mention if top_membro else f'<@{top_id_str}>'} "
-                f"com **{top_qtd}** mensagens! 🎉"
+                f"com **{top_qtd}** pontos! 🎉"
             ),
             color=0xFEE75C,
             timestamp=datetime.now(timezone.utc),
@@ -113,7 +136,7 @@ class MaisAtivo(commands.Cog):
             embed.add_field(name="🏆 Top 5 do dia", value="\n".join(linhas), inline=False)
         if top_membro is not None:
             embed.set_thumbnail(url=top_membro.display_avatar.url)
-        embed.set_footer(text="Considera apenas mensagens enviadas — tempo de call não conta aqui.")
+        embed.set_footer(text="Pontos de mensagens e tempo de call válido.")
 
         try:
             ultima_id = controle.get("ultima_mensagem_id")
@@ -129,10 +152,7 @@ class MaisAtivo(commands.Cog):
             _salvar_controle(controle)
             print(f"[MAIS_ATIVO] ✅ Anunciado usuário mais ativo de {dia}: {top_membro} ({top_qtd} msgs).")
 
-            if apagar_apos and dia in self.dados:
-                del self.dados[dia]
-                _salvar_dados(self.dados)
-                print(f"[MAIS_ATIVO] 🗑️ Dados de {dia} apagados após o anúncio.")
+            # Mantém os dados para consultas e reanúncios.
         except discord.HTTPException as e:
             print(f"[MAIS_ATIVO] ⚠️ Erro ao anunciar usuário mais ativo: {e}")
 

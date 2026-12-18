@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from cogs.players import CARGOS as _CARGOS_JOGADORES
 from cogs.json_store import ler_json, salvar_json
+from cogs.paginacao import paginar, PaginacaoView
 from cogs.atividade_incentivos import (
     MENSAGENS_INCENTIVO, MENSAGENS_MARCANDO, MENSAGENS_CHAT_PARADO, MENSAGENS_CHAT_PARADO_SERIES,
 )
@@ -20,6 +21,9 @@ BR_TZ = timezone(timedelta(hours=-3))
 
 
 IDS_AUTORIZADOS = {1487452210605588592, 1421693641184772147}
+
+CARGO_ATIVO_ID = 1578790763137867907
+CARGO_INATIVO_ID = 1578790712558878830
 
 DATA_PATH = "data/atividade.json"
 CONFIG_PATH = "data/atividade_config.json"
@@ -115,7 +119,7 @@ def pontos_totais_acumulados(registro: dict) -> int:
 
 
 def atingiu_meta(registro: dict) -> bool:
-    return pontos_do_periodo(registro) > META_PONTOS
+    return pontos_do_periodo(registro) >= META_PONTOS
 
 
 def entrou_durante_periodo(membro: discord.Member) -> bool:
@@ -218,15 +222,66 @@ class Atividade(commands.Cog):
         self.voz_entrada = {}
         # (timestamp, foi_o_bot) da última mensagem do canal de incentivo
         self._chat_ultima: tuple[float, bool] | None = None
+        self.contabilizar_voz_diaria.start()
+        self.sincronizar_cargos.start()
         self.verificar_fim_periodo.start()
         self.incentivar_inativos.start()
         self.incentivar_chat_parado.start()
 
     def cog_unload(self):
+        self.contabilizar_voz_diaria.cancel()
+        self.sincronizar_cargos.cancel()
         self.verificar_fim_periodo.cancel()
         self.incentivar_inativos.cancel()
         self.incentivar_chat_parado.cancel()
 
+
+    def _registrar_voz_diaria(self, user_id, entrada, agora):
+        cog = self.bot.get_cog("MaisAtivo")
+        if cog is not None:
+            cog.registrar_voz(user_id, entrada, min(agora, FIM_PERIODO))
+
+    @tasks.loop(minutes=1)
+    async def contabilizar_voz_diaria(self):
+        await self.bot.wait_until_ready()
+        if not _periodo_ativo():
+            return
+        agora = datetime.now(timezone.utc)
+        for user_id, entrada in list(self.voz_entrada.items()):
+            decorrido = max((agora - entrada).total_seconds(), 0)
+            registro = self._registro(user_id)
+            registro["voz_segundos"] += decorrido
+            registro["voz_segundos_total"] += decorrido
+            self._registrar_voz_diaria(user_id, entrada, agora)
+            self.voz_entrada[user_id] = agora
+        if self.voz_entrada:
+            _salvar(self.dados)
+
+    @tasks.loop(minutes=5)
+    async def sincronizar_cargos(self):
+        await self.bot.wait_until_ready()
+        for guild in self.bot.guilds:
+            ativo = guild.get_role(CARGO_ATIVO_ID)
+            inativo = guild.get_role(CARGO_INATIVO_ID)
+            if ativo is None or inativo is None:
+                continue
+            for membro in guild.members:
+                if membro.bot or membro.id == guild.owner_id:
+                    continue
+                registro = self.dados.get(str(membro.id), {})
+                if atingiu_meta(registro) or registro.get("anunciado", False):
+                    destino, outro = ativo, inativo
+                elif entrou_durante_periodo(membro):
+                    continue
+                else:
+                    destino, outro = inativo, ativo
+                try:
+                    if destino not in membro.roles:
+                        await membro.add_roles(destino, reason="Atividade do período")
+                    if outro in membro.roles:
+                        await membro.remove_roles(outro, reason="Atividade do período")
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    print(f"[ATIVIDADE] Falha ao atualizar cargo de {membro}: {exc}")
 
     def _registro(self, user_id: int) -> dict:
         chave = str(user_id)
@@ -250,7 +305,7 @@ class Atividade(commands.Cog):
             return
 
         pontos = pontos_do_periodo(registro)
-        if pontos <= META_PONTOS:
+        if pontos < META_PONTOS:
             return
 
         registro["anunciado"] = True
@@ -316,6 +371,7 @@ class Atividade(commands.Cog):
             elif not pode_contar and m.id in self.voz_entrada:
                 entrada = self.voz_entrada.pop(m.id)
                 if _periodo_ativo():
+                    self._registrar_voz_diaria(m.id, entrada, agora)
                     decorrido = max((agora - entrada).total_seconds(), 0)
                     registro = self._registro(m.id)
                     registro["voz_segundos"] += decorrido
@@ -348,6 +404,7 @@ class Atividade(commands.Cog):
         if antes_canal != depois_canal and membro.id in self.voz_entrada:
             entrada = self.voz_entrada.pop(membro.id)
             if _periodo_ativo():
+                self._registrar_voz_diaria(membro.id, entrada, agora)
                 decorrido = max((agora - entrada).total_seconds(), 0)
                 registro = self._registro(membro.id)
                 registro["voz_segundos"] += decorrido
@@ -390,7 +447,8 @@ class Atividade(commands.Cog):
             if self.voz_entrada:
                 agora_utc = datetime.now(timezone.utc)
                 for user_id, entrada in list(self.voz_entrada.items()):
-                    decorrido = max((agora_utc - entrada).total_seconds(), 0)
+                    self._registrar_voz_diaria(user_id, entrada, agora_utc)
+                    decorrido = max((min(agora_utc, FIM_PERIODO) - entrada).total_seconds(), 0)
                     registro = self._registro(user_id)
                     registro["voz_segundos"] += decorrido
                     registro["voz_segundos_total"] += decorrido
@@ -641,7 +699,7 @@ class Atividade(commands.Cog):
             await interaction.response.send_message("❌ Dias, mensagens e minutos de call precisam ser números.", ephemeral=True)
             return
 
-        if dias <= 0 or msgs_min < 0 or call_min < 0:
+        if dias <= 0 or msgs_min < 0 or call_min <= 0:
             await interaction.response.send_message("❌ Valores inválidos (dias tem que ser maior que 0).", ephemeral=True)
             return
 
@@ -770,97 +828,41 @@ class Atividade(commands.Cog):
             await ctx.send(f"❌ Erro ao usar o comando: {error}", delete_after=8)
 
 
-    @commands.command(name="periodo-inativos", aliases=["listar-inativos"], hidden=True)
-    async def listar_inativos(self, ctx: commands.Context):
-
-        if ctx.author.id not in IDS_AUTORIZADOS:
+    async def _enviar_lista_atividade(self, ctx, ativos):
+        if ctx.guild is None or ctx.author.id not in IDS_AUTORIZADOS:
             return
-
-        inativos = []
-        ignorados_grace = 0
+        membros = []
         for membro in ctx.guild.members:
             if membro.bot:
                 continue
-            if entrou_durante_periodo(membro):
-                ignorados_grace += 1
-                continue
-            registro = self.dados.get(str(membro.id))
-            if registro is None or not registro.get("anunciado", False):
-                inativos.append(membro)
+            registro = self.dados.get(str(membro.id), {})
+            ativo = atingiu_meta(registro) or registro.get("anunciado", False)
+            if ativo == ativos and (ativo or not entrou_durante_periodo(membro)):
+                membros.append(membro)
+        membros.sort(key=lambda m: m.display_name.casefold())
+        titulo = "Membros ativos" if ativos else "Membros inativos"
+        def montar(pagina, total, fatia, offset):
+            linhas = []
+            for i, membro in enumerate(fatia, offset + 1):
+                registro = self.dados.get(str(membro.id), {})
+                linhas.append(f"**{i}.** {membro.mention} — {pontos_do_periodo(registro)}/{META_PONTOS} pts")
+            embed = discord.Embed(title=titulo, description="\n".join(linhas) or "Nenhum membro nesta lista.",
+                                  color=0x57F287 if ativos else 0xED4245)
+            embed.set_footer(text=f"Página {pagina}/{total} • {len(membros)} membro(s)")
+            return embed
+        embeds = paginar(membros, 15, montar)
+        await ctx.send(embed=embeds[0], view=PaginacaoView(embeds) if len(embeds) > 1 else None,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-        total_membros = sum(1 for m in ctx.guild.members if not m.bot) - ignorados_grace
-        percentual = (len(inativos) / total_membros * 100) if total_membros else 0
+    @commands.command(name="listar-ativos", aliases=["periodo-ativos"], hidden=True)
+    @commands.guild_only()
+    async def listar_ativos(self, ctx):
+        await self._enviar_lista_atividade(ctx, True)
 
-        if not inativos:
-            await ctx.send("✅ Ninguém inativo no momento — todo mundo já bateu a meta!")
-            await ctx.send("**0** inativos\nIsso representa **0%** dos membros.")
-            return
-
-        inativos.sort(key=lambda m: m.display_name.lower())
-
-
-        contagem_por_rank = {c["id"]: 0 for c in RANKS_ORDENADOS}
-        sem_rank = 0
-        for membro in inativos:
-            rank_id = next((r.id for r in membro.roles if r.id in RANK_IDS_SET), None)
-            if rank_id is not None:
-                contagem_por_rank[rank_id] += 1
-            else:
-                sem_rank += 1
-
-        top_ranks = [
-            (c, contagem_por_rank[c["id"]]) for c in RANKS_ORDENADOS if contagem_por_rank[c["id"]] > 0
-        ]
-        top_ranks.sort(key=lambda par: par[1], reverse=True)
-        if sem_rank > 0:
-            top_ranks.append(({"nome": "Sem rank", "emoji": "❔"}, sem_rank))
-
-        linhas_top = [
-            f"**{i+1}.** {c['emoji']} {c['nome']} — **{qtd}** inativo(s)"
-            for i, (c, qtd) in enumerate(top_ranks)
-        ]
-
-        linhas = []
-        for membro in inativos:
-            registro = self.dados.get(str(membro.id), {"mensagens": 0, "voz_segundos": 0})
-            minutos_call = int(registro.get("voz_segundos", 0) // 60)
-            pontos = pontos_do_periodo(registro)
-            linhas.append(
-                f"{membro.mention} — 🏆 {pontos}/{META_PONTOS} pts • 💬 {registro.get('mensagens', 0)} msgs • 🎙️ {minutos_call} min"
-            )
-
-
-        BLOCO = 15
-        blocos = [linhas[i:i + BLOCO] for i in range(0, len(linhas), BLOCO)]
-
-        embed = discord.Embed(
-            title="📋 Membros inativos",
-            description=f"Total: **{len(inativos)}** membro(s) que ainda não bateram a meta.",
-            color=0xED4245,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.set_footer(text=f"Período: {INICIO_PERIODO.strftime('%d/%m/%Y')} até {FIM_PERIODO.strftime('%d/%m/%Y')}" + (f" • {ignorados_grace} entrou durante o período (não contado)" if ignorados_grace else ""))
-
-        if linhas_top:
-            embed.add_field(name="🏆 Top ranks com mais inativos", value="\n".join(linhas_top), inline=False)
-
-        for idx, bloco in enumerate(blocos, start=1):
-            nome_campo = "Inativos" if len(blocos) == 1 else f"Inativos ({idx}/{len(blocos)})"
-            embed.add_field(name=nome_campo, value="\n".join(bloco), inline=False)
-
-
-            if len(embed.fields) == 25 and idx != len(blocos):
-                await ctx.send(embed=embed)
-                embed = discord.Embed(color=0xED4245)
-
-        await ctx.send(embed=embed)
-        await ctx.send(f"**{len(inativos)}** inativos\nIsso representa **{percentual:.1f}%** dos membros.")
-
-    @listar_inativos.error
-    async def listar_inativos_error(self, ctx, error):
-        if ctx.author.id in IDS_AUTORIZADOS:
-            await ctx.send(f"❌ Erro ao usar o comando: {error}", delete_after=8)
-
+    @commands.command(name="periodo-inativos", aliases=["listar-inativos"], hidden=True)
+    @commands.guild_only()
+    async def listar_inativos(self, ctx):
+        await self._enviar_lista_atividade(ctx, False)
 
     @commands.command(name="pontuacao-total", aliases=["ranking-pontos", "rankingpontos", "pontos-ranking"])
     async def ranking_pontos(self, ctx: commands.Context):
