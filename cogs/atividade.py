@@ -839,7 +839,10 @@ class Atividade(commands.Cog):
             ativo = atingiu_meta(registro) or registro.get("anunciado", False)
             if ativo == ativos and (ativo or not entrou_durante_periodo(membro)):
                 membros.append(membro)
-        membros.sort(key=lambda m: m.display_name.casefold())
+        if ativos:
+            membros.sort(key=lambda m: (-pontos_do_periodo(self.dados.get(str(m.id), {})), m.display_name.casefold(), m.id))
+        else:
+            membros.sort(key=lambda m: m.display_name.casefold())
         titulo = "Membros ativos" if ativos else "Membros inativos"
         def montar(pagina, total, fatia, offset):
             linhas = []
