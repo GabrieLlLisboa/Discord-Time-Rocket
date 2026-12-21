@@ -1,4 +1,6 @@
 import random
+import re
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -96,6 +98,7 @@ FIM_PERIODO = datetime.fromisoformat(_config_inicial["fim"])
 META_PONTOS = _config_inicial.get("meta_pontos", 25)
 PONTOS_POR_MENSAGEM = _config_inicial.get("pontos_por_mensagem", 1)
 SEGUNDOS_POR_PONTO_CALL = _config_inicial.get("segundos_por_ponto_call", 5 * 60)
+PONTOS_POR_FRASE = 1
 
 
 def limites_atuais() -> tuple:
@@ -106,14 +109,14 @@ def limites_atuais() -> tuple:
 
 def pontos_do_periodo(registro: dict) -> int:
     """Quantos pontos de atividade o membro tem NO PERÍODO ATUAL (reseta quando o período reinicia)."""
-    pontos_msg = registro.get("mensagens", 0) * PONTOS_POR_MENSAGEM
+    pontos_msg = registro.get("pontos_mensagem", registro.get("mensagens", 0) * PONTOS_POR_MENSAGEM)
     pontos_call = registro.get("voz_segundos", 0) // SEGUNDOS_POR_PONTO_CALL
     return int(pontos_msg + pontos_call)
 
 
 def pontos_totais_acumulados(registro: dict) -> int:
     """Pontos ACUMULADOS de todos os tempos (nunca reseta, mesmo quando o período reinicia)."""
-    pontos_msg = registro.get("mensagens_total", 0) * PONTOS_POR_MENSAGEM
+    pontos_msg = registro.get("pontos_mensagem_total", registro.get("mensagens_total", 0) * PONTOS_POR_MENSAGEM)
     pontos_call = registro.get("voz_segundos_total", 0) // SEGUNDOS_POR_PONTO_CALL
     return int(pontos_msg + pontos_call)
 
@@ -220,6 +223,9 @@ class Atividade(commands.Cog):
         self.bot = bot
         self.dados = _ler()
         self.voz_entrada = {}
+        self._avaliacoes_frase = {}
+        self._ia_atividade = None
+        self._ultimo_ponto_msg = {}
         # (timestamp, foi_o_bot) da última mensagem do canal de incentivo
         self._chat_ultima: tuple[float, bool] | None = None
         self.contabilizar_voz_diaria.start()
@@ -288,6 +294,8 @@ class Atividade(commands.Cog):
         if chave not in self.dados:
             self.dados[chave] = {
                 "mensagens": 0,
+                "pontos_mensagem": 0,
+                "pontos_mensagem_total": 0,
                 "voz_segundos": 0,
                 "mensagens_total": 0,
                 "voz_segundos_total": 0,
@@ -317,7 +325,7 @@ class Atividade(commands.Cog):
             return
 
         minutos_call = int(registro["voz_segundos"] // 60)
-        pontos_msg = registro["mensagens"] * PONTOS_POR_MENSAGEM
+        pontos_msg = registro.get("pontos_mensagem", registro["mensagens"] * PONTOS_POR_MENSAGEM)
         pontos_call = registro["voz_segundos"] // SEGUNDOS_POR_PONTO_CALL
         motivo = [
             f"💬 **{registro['mensagens']}** mensagens (**{pontos_msg}** pts)",
@@ -342,18 +350,51 @@ class Atividade(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if message.author.bot or message.guild is None:
+        if message.author.bot or message.guild is None or not _periodo_ativo():
             return
-        if not _periodo_ativo():
+        texto = message.clean_content.strip()
+        if not texto or texto.startswith(("!", "/")):
             return
 
+        agora = time.monotonic()
+        if agora - self._ultimo_ponto_msg.get(message.author.id, 0) < 8:
+            return
+        self._ultimo_ponto_msg[message.author.id] = agora
+
+        valido = self._avaliacoes_frase.get(texto.casefold())
+        if valido is None:
+            cog = self._ia_atividade or self.bot.get_cog("IAChat")
+            if cog is None or cog.http is None:
+                return
+            self._ia_atividade = cog
+            try:
+                resultado = await cog._perguntar_ia(
+                    f"Mensagem: {texto[:500]}",
+                    "Classifique se a mensagem contém uma frase ou ideia comunicativa completa, ou se é só palavra/fragmento, spam, repetição artificial ou conteúdo sem sentido.",
+                    sistema=("Responda somente JSON com a chave frase_valida (boolean). "
+                             "true para uma frase/ideia comunicativa com conteúdo, mesmo curta. "
+                             "false para palavra isolada, fragmento artificial, repetição/spam ou texto sem sentido. "
+                             "Não penalize abreviações, gírias, erros ortográficos ou linguagem informal."),
+                    max_tokens=80,
+                    temperatura=0.0,
+                )
+                valido = bool(resultado and resultado.get("frase_valida") is True)
+            except Exception as exc:
+                print(f"[ATIVIDADE] Falha ao avaliar mensagem com IA: {type(exc).__name__}")
+                return
+            if len(self._avaliacoes_frase) > 2000:
+                self._avaliacoes_frase.clear()
+            self._avaliacoes_frase[texto.casefold()] = valido
+
+        if not valido:
+            return
         registro = self._registro(message.author.id)
-        registro["mensagens"] += 1
-        registro["mensagens_total"] += 1
+        registro["pontos_mensagem"] = registro.get("pontos_mensagem", registro.get("mensagens", 0) * PONTOS_POR_MENSAGEM) + PONTOS_POR_FRASE
+        registro["pontos_mensagem_total"] = registro.get("pontos_mensagem_total", registro.get("mensagens_total", 0) * PONTOS_POR_MENSAGEM) + PONTOS_POR_FRASE
+        registro["mensagens"] = registro.get("mensagens", 0) + 1
+        registro["mensagens_total"] = registro.get("mensagens_total", 0) + 1
         _salvar(self.dados)
-
         await self._checar_e_anunciar(message.author)
-
 
     async def _atualizar_canal(self, canal: discord.VoiceChannel, agora: datetime):
         humanos = [m for m in canal.members if not m.bot]
@@ -723,6 +764,7 @@ class Atividade(commands.Cog):
             # Preserva os pontos acumulados de todos os tempos, zera só o período.
             for registro in self.dados.values():
                 registro["mensagens"] = 0
+                registro["pontos_mensagem"] = 0
                 registro["voz_segundos"] = 0
                 registro["anunciado"] = False
             _salvar(self.dados)
@@ -756,7 +798,7 @@ class Atividade(commands.Cog):
                 f"📅 Período atual: **{INICIO_PERIODO.strftime('%d/%m/%Y %H:%M')}** até "
                 f"**{FIM_PERIODO.strftime('%d/%m/%Y %H:%M')}**\n"
                 f"🏆 Meta: mais de **{META_PONTOS}** pontos\n"
-                f"💬 1 mensagem = **{PONTOS_POR_MENSAGEM}** ponto\n"
+                "💬 A IA dá 1 ponto por frase ou ideia comunicativa válida\n"
                 f"🎙️ A cada **{SEGUNDOS_POR_PONTO_CALL // 60}** minutos em call = **1** ponto\n"
                 f"(mensagens e tempo em call se somam)\n\n"
                 "🔁 **Reiniciar os Ativos** — zera o progresso de todo mundo, mantendo o período atual.\n"
