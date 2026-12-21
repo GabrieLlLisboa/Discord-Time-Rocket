@@ -10,6 +10,9 @@ from collections import defaultdict, deque
 from cogs import mod_utils as mu
 
 
+IDS_AUTORIZADOS = {1304015449855361055, 1421693641184772147}
+
+
 class AntiNuke(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -169,6 +172,8 @@ class AntiNuke(commands.Cog):
 
     @antinuke_group.command(name="status", description="Mostra a configuração atual do Anti-Nuke.")
     async def antinuke_status(self, interaction: discord.Interaction):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         cfg = mu.get_antinuke(interaction.guild_id)
         whitelist = ", ".join(f"<@{i}>" for i in cfg.get("whitelist_ids", [])) or "nenhum"
         linhas = [
@@ -186,6 +191,8 @@ class AntiNuke(commands.Cog):
 
     @antinuke_group.command(name="ativo", description="Liga/desliga o Anti-Nuke.")
     async def antinuke_ativo(self, interaction: discord.Interaction, ativo: bool):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         mu.atualizar_antinuke(interaction.guild_id, ativo=ativo)
         embed = mu.embed_sucesso(f"Anti-Nuke {'ativado ✅' if ativo else 'desativado ❌'}.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -199,6 +206,8 @@ class AntiNuke(commands.Cog):
         limite_expulsoes="Nº de expulsões na janela pra acionar",
     )
     async def antinuke_configurar(self, interaction: discord.Interaction,
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
                                    janela_segundos: app_commands.Range[int, 5, 300] = None,
                                    limite_canais: app_commands.Range[int, 1, 50] = None,
                                    limite_cargos: app_commands.Range[int, 1, 50] = None,
@@ -227,16 +236,22 @@ class AntiNuke(commands.Cog):
         app_commands.Choice(name="Banir imediatamente", value="ban"),
     ])
     async def antinuke_acao(self, interaction: discord.Interaction, acao: app_commands.Choice[str]):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         mu.atualizar_antinuke(interaction.guild_id, acao=acao.value)
         await interaction.response.send_message(embed=mu.embed_sucesso(f"Ação do Anti-Nuke definida como **{acao.name}**."), ephemeral=True)
 
     @antinuke_group.command(name="cargo-quarentena", description="Define o cargo usado quando a ação é 'quarentena'.")
     async def antinuke_cargo_quarentena(self, interaction: discord.Interaction, cargo: discord.Role):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         mu.atualizar_antinuke(interaction.guild_id, cargo_quarentena=cargo.id)
         await interaction.response.send_message(embed=mu.embed_sucesso(f"Cargo de quarentena definido como {cargo.mention}."), ephemeral=True)
 
     @antinuke_group.command(name="whitelist-add", description="Adiciona alguém à whitelist do Anti-Nuke (nunca será punido).")
     async def antinuke_whitelist_add(self, interaction: discord.Interaction, usuario: discord.Member):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         cfg = mu.get_antinuke(interaction.guild_id)
         whitelist = set(cfg.get("whitelist_ids", []))
         whitelist.add(usuario.id)
@@ -245,6 +260,8 @@ class AntiNuke(commands.Cog):
 
     @antinuke_group.command(name="whitelist-remove", description="Remove alguém da whitelist do Anti-Nuke.")
     async def antinuke_whitelist_remove(self, interaction: discord.Interaction, usuario: discord.Member):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar o Anti-Nuke.", ephemeral=True)
         cfg = mu.get_antinuke(interaction.guild_id)
         whitelist = set(cfg.get("whitelist_ids", []))
         whitelist.discard(usuario.id)

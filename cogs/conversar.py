@@ -3,7 +3,7 @@ from discord.ext import commands
 from discord import app_commands
 
 
-ID_AUTORIZADO = 1421693641184772147
+IDS_AUTORIZADOS = {1304015449855361055, 1421693641184772147}
 TAMANHO_MINIMO_ID = 15
 
 
@@ -19,7 +19,7 @@ class Conversar(commands.Cog):
     @app_commands.guild_only()
     @app_commands.describe(mensagem="Texto que o bot vai enviar")
     async def falar(self, interaction: discord.Interaction, mensagem: str):
-        if interaction.user.id != ID_AUTORIZADO:
+        if interaction.user.id not in IDS_AUTORIZADOS:
             await interaction.response.send_message("Você não tem acesso a este comando.", ephemeral=True)
             return
         if not mensagem.strip() or len(mensagem) > 2000:
@@ -37,7 +37,7 @@ class Conversar(commands.Cog):
     async def conversar(self, ctx: commands.Context, *, argumento: str = None):
 
 
-        if ctx.author.id != ID_AUTORIZADO:
+        if ctx.author.id not in IDS_AUTORIZADOS:
             return
 
         if not argumento or not argumento.strip():

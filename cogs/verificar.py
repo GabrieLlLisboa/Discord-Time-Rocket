@@ -5,12 +5,16 @@ from discord.ext import commands
 from cogs import mod_utils as mu
 from cogs.ia_chat import MOD_TODOS, CANAIS_MOD
 
+IDS_AUTORIZADOS = {1304015449855361055, 1421693641184772147}
+
 class VerificarProtecoes(commands.Cog):
     def __init__(self, bot): self.bot = bot
 
     @app_commands.command(name="verificar", description="Mostra o estado dos sistemas de proteção do bot.")
     @app_commands.guild_only()
     async def verificar(self, interaction):
+        if interaction.user.id not in IDS_AUTORIZADOS:
+            return await interaction.response.send_message("Sem autorização para usar este comando.", ephemeral=True)
         gid = interaction.guild_id
         auto, raid, nuke = mu.get_automod(gid), mu.get_antiraid(gid), mu.get_antinuke(gid)
         ia = self.bot.get_cog("IAChat")
