@@ -180,6 +180,7 @@ COGS = [
     "cogs.automod",
     "cogs.antiraid",
     "cogs.antinuke",
+    "cogs.verificar",
     "cogs.clear",
     "cogs.estrutura_secreta",
     "cogs.eleicao",
@@ -427,3 +428,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
